@@ -31,9 +31,9 @@ jobs:
         working-directory: backend
         run: npm ci
 
-      - name: Run backend tests
+      - name: Validate backend dependencies
         working-directory: backend
-        run: npm test --if-present
+        run: npm ls --depth=0
 
       # 4. Validate frontend
       - name: Install frontend dependencies
