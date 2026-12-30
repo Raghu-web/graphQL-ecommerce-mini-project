@@ -1,33 +1,7 @@
 import { ApolloServer } from '@apollo/server';
 import { startStandaloneServer } from '@apollo/server/standalone';
 
-// Initial product data
-let products = [
-  {
-    id: "1",
-    name: "Laptop",
-    price: 55000,
-    category: "Electronics"
-  },
-  {
-    id: "2",
-    name: "Mobile",
-    price: 25000,
-    category: "Electronics"
-  },
-  {
-    id: "3",
-    name: "Headphones",
-    price: 2000,
-    category: "Accessories"
-  },
-  {
-    id: "4",
-    name: "Keyboard",
-    price: 1500,
-    category: "Accessories"
-  }
-];
+import pool from './db.js';
 
 // GraphQL Schema
 const typeDefs = `#graphql
@@ -67,63 +41,96 @@ const typeDefs = `#graphql
 // Resolvers
 const resolvers = {
 
-  // Query operations
+  // READ: Get one product
   Query: {
 
-    // Get one product
-    getProduct: (_, { id }) => {
-      return products.find(product => product.id === id) || null;
+    getProduct: async (_, { id }) => {
+
+      const result = await pool.query(
+        'SELECT * FROM products WHERE id = $1',
+        [id]
+      );
+
+      if (result.rows.length === 0) {
+        return null;
+      }
+
+      const product = result.rows[0];
+
+      return {
+        ...product,
+        price: Number(product.price)
+      };
     },
 
-    // Get all products
-    getAllProducts: () => {
-      return products;
+    // READ: Get all products
+    getAllProducts: async () => {
+
+      const result = await pool.query(
+        'SELECT * FROM products ORDER BY id ASC'
+      );
+
+      return result.rows.map(product => ({
+        ...product,
+        price: Number(product.price)
+      }));
     }
 
   },
 
-  // Mutation operations
+  // CREATE, UPDATE, DELETE
   Mutation: {
 
-    // Add product
-    addProduct: (_, { name, price, category }) => {
+    // CREATE: Add product
+    addProduct: async (_, { name, price, category }) => {
 
-      const newProduct = {
-        id: String(Date.now()),
-        name,
-        price,
-        category
+      const result = await pool.query(
+        `INSERT INTO products (name, price, category)
+         VALUES ($1, $2, $3)
+         RETURNING *`,
+        [name, price, category]
+      );
+
+      const product = result.rows[0];
+
+      return {
+        ...product,
+        price: Number(product.price)
       };
-
-      products.push(newProduct);
-
-      return newProduct;
     },
 
-    // Update product
-    updateProduct: (_, { id, name, price, category }) => {
+    // UPDATE: Update product
+    updateProduct: async (_, { id, name, price, category }) => {
 
-      const product = products.find(product => product.id === id);
+      const result = await pool.query(
+        `UPDATE products
+         SET name = $1, price = $2, category = $3
+         WHERE id = $4
+         RETURNING *`,
+        [name, price, category, id]
+      );
 
-      if (!product) {
+      if (result.rows.length === 0) {
         return null;
       }
 
-      product.name = name;
-      product.price = price;
-      product.category = category;
+      const product = result.rows[0];
 
-      return product;
+      return {
+        ...product,
+        price: Number(product.price)
+      };
     },
 
-    // Delete product
-    deleteProduct: (_, { id }) => {
+    // DELETE: Delete product
+    deleteProduct: async (_, { id }) => {
 
-      const initialLength = products.length;
+      const result = await pool.query(
+        'DELETE FROM products WHERE id = $1 RETURNING id',
+        [id]
+      );
 
-      products = products.filter(product => product.id !== id);
-
-      return products.length < initialLength;
+      return result.rowCount > 0;
     }
 
   }
@@ -139,7 +146,8 @@ const server = new ApolloServer({
 // Start Server
 const { url } = await startStandaloneServer(server, {
   listen: {
-    port: 4000
+    host: '0.0.0.0',
+    port: Number(process.env.PORT) || 4000
   }
 });
 
