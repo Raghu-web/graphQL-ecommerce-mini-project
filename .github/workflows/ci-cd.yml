@@ -1,0 +1,158 @@
+
+name: GraphQL E-commerce CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    name: Build and Deploy
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      # 1. Download source code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Install Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 3. Validate backend
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Run backend tests
+        working-directory: backend
+        run: npm test --if-present
+
+      # 4. Validate frontend
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      # 5. Authenticate with Docker Hub
+      - name: Docker Hub Login
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login \
+            -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      # 6. Build and push backend image
+      - name: Build and Push Backend
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker build \
+            -t "$DOCKERHUB_USERNAME/graphql-ecommerce-backend:${GITHUB_SHA}" \
+            -t "$DOCKERHUB_USERNAME/graphql-ecommerce-backend:latest" \
+            ./backend
+
+          docker push "$DOCKERHUB_USERNAME/graphql-ecommerce-backend:${GITHUB_SHA}"
+          docker push "$DOCKERHUB_USERNAME/graphql-ecommerce-backend:latest"
+
+      # 7. Build and push frontend image
+      - name: Build and Push Frontend
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          docker build \
+            -t "$DOCKERHUB_USERNAME/graphql-ecommerce-frontend:${GITHUB_SHA}" \
+            -t "$DOCKERHUB_USERNAME/graphql-ecommerce-frontend:latest" \
+            ./frontend
+
+          docker push "$DOCKERHUB_USERNAME/graphql-ecommerce-frontend:${GITHUB_SHA}"
+          docker push "$DOCKERHUB_USERNAME/graphql-ecommerce-frontend:latest"
+
+      # 8. Retrieve application secrets from AWS SSM
+      - name: Generate environment file from SSM
+        env:
+          AWS_REGION: us-east-1
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import subprocess
+
+          names = [
+              "DB_HOST", "DB_PORT", "DB_USER",
+              "DB_PASSWORD", "DB_NAME", "PORT"
+          ]
+
+          parameter_names = [
+              f"/graphql-ecommerce/prod/{name}" for name in names
+          ]
+
+          result = subprocess.check_output([
+              "aws", "ssm", "get-parameters",
+              "--names", *parameter_names,
+              "--with-decryption",
+              "--region", os.environ["AWS_REGION"],
+              "--output", "json"
+          ])
+
+          response = json.loads(result)
+          parameters = {
+              p["Name"].rsplit("/", 1)[-1]: p["Value"]
+              for p in response["Parameters"]
+          }
+
+          missing = set(names) - set(parameters)
+          if missing:
+              raise SystemExit(f"Missing SSM parameters: {sorted(missing)}")
+
+          os.makedirs("backend", exist_ok=True)
+
+          with open("backend/.env", "w") as file:
+              for name in names:
+                  value = parameters[name]
+                  value = value.replace("\\", "\\\\")
+                  value = value.replace('"', '\\"')
+                  value = value.replace("\n", "\\n")
+                  file.write(f'{name}="{value}"\n')
+
+          os.chmod("backend/.env", 0o600)
+          print("Environment file generated successfully.")
+          PY
+
+      # 9. Validate Docker Compose
+      - name: Validate Compose configuration
+        run: docker compose config -q
+
+      # 10. Deploy application
+      - name: Deploy using Docker Compose
+        run: |
+          docker compose pull
+          docker compose up -d --remove-orphans
+
+      # 11. Verify deployment
+      - name: Verify application
+        run: |
+          for i in {1..12}; do
+            if curl -fsS http://localhost/ >/dev/null; then
+              echo "Frontend is responding successfully."
+              docker compose ps
+              exit 0
+            fi
+            echo "Waiting for application..."
+            sleep 5
+          done
+
+          echo "Application health check failed."
+          docker compose logs --tail=100
+          exit 1
